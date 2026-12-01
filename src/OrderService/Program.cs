@@ -178,6 +178,30 @@ app.MapPut("/orders/{id:guid}/status", async (
         order.Status
     });
 });
+// DELETE: Xoa don hang
+app.MapDelete("/orders/{id:guid}", async (Guid id, OrderDbContext db) =>
+{
+    var order = await db.Orders
+        .Include(o => o.Items)
+        .FirstOrDefaultAsync(o => o.Id == id);
+
+    if (order == null)
+        return Results.NotFound(new
+        {
+            message = "Khong tim thay don hang."
+        });
+
+    db.Orders.Remove(order);
+    await db.SaveChangesAsync();
+
+    return Results.Ok(new
+    {
+        message = "Xoa don hang thanh cong.",
+        order.Id
+    });
+});
+
+// Trang chu
 app.MapGet("/", () => Results.Ok(new
 {
     message = "Restaurant Ordering System - OrderService",
