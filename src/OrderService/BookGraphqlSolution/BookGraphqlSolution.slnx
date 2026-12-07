@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="BookGraphqlApi/BookGraphqlApi.csproj" />
+  <Project Path="BookGraphqlClient/BookGraphqlClient.csproj" />
+</Solution>

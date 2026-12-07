@@ -1,4 +1,5 @@
-﻿services:
+﻿
+services:
   postgres:
     image: postgres:17-alpine
     container_name: restaurant-postgres
@@ -32,6 +33,21 @@
       interval: 10s
       timeout: 5s
       retries: 5
+
+  graphql-api:
+    build:
+      context: .
+      dockerfile: src/OrderService/BookGraphqlSolution/BookGraphqlApi/Dockerfile
+    container_name: restaurant-graphql-api
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_URLS: http://+:5295
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+    ports:
+      - "5295:5295"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   postgres_data:
