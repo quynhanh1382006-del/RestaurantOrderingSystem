@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrpcOrderService";
+
+package order;
+
+service OrderProcessor {
+  rpc ValidateOrder (ValidateOrderRequest) returns (ValidateOrderReply);
+}
+
+message ValidateOrderRequest {
+  repeated OrderItem items = 1;
+}
+
+message OrderItem {
+  int32 menu_item_id = 1;
+  int32 quantity = 2;
+}
+
+message ValidateOrderReply {
+  bool is_valid = 1;
+  string message = 2;
+  double total = 3;
+}

@@ -2,9 +2,11 @@
 using Microsoft.EntityFrameworkCore;
 using OrderService.Data;
 using OrderService.Models;
+using OrderService.Grpc;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<RabbitMqPublisher>();
+builder.Services.AddSingleton<GrpcOrderClient>();
 
 var connectionString = builder.Configuration
     .GetConnectionString("DefaultConnection")
@@ -33,8 +35,11 @@ app.MapGet("/menu", () =>
 
 // POST: Táº¡o Ä‘Æ¡n hÃ ng vÃ  lÆ°u PostgreSQL
 app.MapPost("/orders", async Task<IResult>
-    (CreateOrderRequest request, OrderDbContext db,
-     RabbitMqPublisher publisher) =>
+    (CreateOrderRequest request,
+     OrderDbContext db,
+     RabbitMqPublisher publisher,
+     GrpcOrderClient grpcClient,
+     CancellationToken cancellationToken) =>
 {
     if (request.Items == null || request.Items.Count == 0)
     {
@@ -67,13 +72,36 @@ app.MapPost("/orders", async Task<IResult>
             });
         }
 
-        orderItems.Add(new OrderItem
+                orderItems.Add(new OrderItem
         {
             MenuItemId = menuItem.Id,
             Name = menuItem.Name,
             Price = menuItem.Price,
             Quantity = item.Quantity
         });
+    }
+
+    try
+    {
+        var grpcResult = await grpcClient.ValidateOrderAsync(
+            request.Items.Select(item =>
+                (item.MenuItemId, item.Quantity)),
+            cancellationToken);
+
+        if (!grpcResult.IsValid)
+        {
+            return Results.BadRequest(new
+            {
+                message = grpcResult.Message
+            });
+        }
+    }
+    catch (Grpc.Core.RpcException ex)
+    {
+        return Results.Problem(
+            title: "Khong the ket noi GrpcOrderService",
+            detail: ex.Status.Detail,
+            statusCode: 503);
     }
 
     var order = new Order
