@@ -133,11 +133,16 @@ await publisher.PublishOrderCreatedAsync(new
     })
 });
 
-return Results.Created($"/orders/{order.Id}", new
+return Results.Accepted(
+    $"/orders/{order.Id}",
+    new
     {
-        order.Id,
+        submissionId = order.Id,
+        orderId = order.Id,
         order.CreatedAt,
-        order.Status,
+        status = "Pending",
+        statusUrl = $"/orders/{order.Id}",
+        message = "Don hang da duoc tiep nhan va dang cho bep xu ly.",
         order.Total,
         Items = order.Items
     });

@@ -1,5 +1,4 @@
-
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using Npgsql;
 using RabbitMQ.Client;
@@ -23,12 +22,27 @@ public class Worker : BackgroundService
     protected override async Task ExecuteAsync(
         CancellationToken stoppingToken)
     {
+        var username = _configuration["RabbitMQ:Username"];
+        var password = _configuration["RabbitMQ:Password"];
+
+        if (string.IsNullOrWhiteSpace(username) ||
+            string.IsNullOrWhiteSpace(password))
+        {
+            throw new InvalidOperationException(
+                "RabbitMQ credentials are not configured.");
+        }
+
+        var connectionString = _configuration
+            .GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException(
+                "PostgreSQL connection string is missing.");
+
         var factory = new ConnectionFactory
         {
             HostName = _configuration["RabbitMQ:Host"] ?? "localhost",
             Port = int.Parse(_configuration["RabbitMQ:Port"] ?? "5672"),
-            UserName = _configuration["RabbitMQ:Username"]!,
-            Password = _configuration["RabbitMQ:Password"]!
+            UserName = username,
+            Password = password
         };
 
         await using var connection =
@@ -40,6 +54,14 @@ public class Worker : BackgroundService
 
         await channel.QueueDeclareAsync(
             queue: "orders",
+            durable: true,
+            exclusive: false,
+            autoDelete: false,
+            arguments: null,
+            cancellationToken: stoppingToken);
+
+        await channel.QueueDeclareAsync(
+            queue: "order-status",
             durable: true,
             exclusive: false,
             autoDelete: false,
@@ -58,8 +80,8 @@ public class Worker : BackgroundService
         {
             try
             {
-                var body = eventArgs.Body.ToArray();
-                var message = Encoding.UTF8.GetString(body);
+                var message = Encoding.UTF8.GetString(
+                    eventArgs.Body.ToArray());
 
                 using var json = JsonDocument.Parse(message);
 
@@ -67,42 +89,30 @@ public class Worker : BackgroundService
                     .GetProperty("Id")
                     .GetGuid();
 
-                var connectionString = _configuration
-                    .GetConnectionString("DefaultConnection")
-                    ?? throw new InvalidOperationException(
-                        "Khong tim thay PostgreSQL connection string.");
-
-                await using var dbConnection =
-                    new NpgsqlConnection(connectionString);
-
-                await dbConnection.OpenAsync(stoppingToken);
-
-                await using var command = new NpgsqlCommand(
-                    """
-                    UPDATE "Orders"
-                    SET "Status" = @status
-                    WHERE "Id" = @id
-                    """,
-                    dbConnection);
-
-                command.Parameters.AddWithValue("status", "Preparing");
-                command.Parameters.AddWithValue("id", orderId);
-
-                var rows = await command.ExecuteNonQueryAsync(
+                var status = await UpdateOrderStatusAsync(
+                    connectionString,
+                    orderId,
                     stoppingToken);
 
-                if (rows == 0)
+                if (status == "Preparing")
                 {
-                    throw new InvalidOperationException(
-                        $"Khong tim thay don hang {orderId}.");
+                    await PublishStatusAsync(
+                        channel,
+                        orderId,
+                        "Preparing",
+                        stoppingToken);
+
+                    _logger.LogInformation(
+                        "Don hang {OrderId} da chuyen sang Preparing.",
+                        orderId);
                 }
-
-                _logger.LogInformation(
-                    "BEP DA NHAN DON HANG: {OrderId}", orderId);
-
-                _logger.LogInformation(
-                    "Don hang {OrderId} da chuyen sang Preparing.",
-                    orderId);
+                else
+                {
+                    _logger.LogInformation(
+                        "Don hang {OrderId} hien co trang thai {Status}; khong cap nhat lai.",
+                        orderId,
+                        status);
+                }
 
                 await channel.BasicAckAsync(
                     deliveryTag: eventArgs.DeliveryTag,
@@ -110,12 +120,14 @@ public class Worker : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Loi xu ly don hang");
+                _logger.LogError(
+                    ex,
+                    "Loi xu ly don hang. Message se duoc dua lai queue.");
 
                 await channel.BasicNackAsync(
                     deliveryTag: eventArgs.DeliveryTag,
                     multiple: false,
-                    requeue: false);
+                    requeue: true);
             }
         };
 
@@ -129,5 +141,87 @@ public class Worker : BackgroundService
             "Kitchen Worker dang cho don hang...");
 
         await Task.Delay(Timeout.Infinite, stoppingToken);
+    }
+
+    private static async Task<string> UpdateOrderStatusAsync(
+        string connectionString,
+        Guid orderId,
+        CancellationToken cancellationToken)
+    {
+        await using var dbConnection =
+            new NpgsqlConnection(connectionString);
+
+        await dbConnection.OpenAsync(cancellationToken);
+
+        await using var updateCommand = new NpgsqlCommand(
+            """
+            UPDATE "Orders"
+            SET "Status" = 'Preparing'
+            WHERE "Id" = @id AND "Status" = 'Pending'
+            """,
+            dbConnection);
+
+        updateCommand.Parameters.AddWithValue("id", orderId);
+
+        var rows = await updateCommand.ExecuteNonQueryAsync(
+            cancellationToken);
+
+        if (rows > 0)
+        {
+            return "Preparing";
+        }
+
+        await using var checkCommand = new NpgsqlCommand(
+            """
+            SELECT "Status"
+            FROM "Orders"
+            WHERE "Id" = @id
+            """,
+            dbConnection);
+
+        checkCommand.Parameters.AddWithValue("id", orderId);
+
+        var result = await checkCommand.ExecuteScalarAsync(
+            cancellationToken);
+
+        if (result is null)
+        {
+            throw new InvalidOperationException(
+                $"Khong tim thay don hang {orderId}.");
+        }
+
+        return result.ToString()!;
+    }
+
+    private static async Task PublishStatusAsync(
+        IChannel channel,
+        Guid orderId,
+        string status,
+        CancellationToken cancellationToken)
+    {
+        var message = new
+        {
+            EventType = "OrderStatusChanged",
+            OrderId = orderId.ToString(),
+            Status = status,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        var body = Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(message));
+
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            ContentType = "application/json"
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: "",
+            routingKey: "order-status",
+            mandatory: true,
+            basicProperties: properties,
+            body: body,
+            cancellationToken: cancellationToken);
     }
 }

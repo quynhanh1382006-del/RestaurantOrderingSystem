@@ -15,25 +15,33 @@ public class RabbitMqPublisher
 
     private ConnectionFactory CreateFactory()
     {
+        var username = _configuration["RabbitMQ:Username"];
+        var password = _configuration["RabbitMQ:Password"];
+
+        if (string.IsNullOrWhiteSpace(username) ||
+            string.IsNullOrWhiteSpace(password))
+        {
+            throw new InvalidOperationException(
+                "RabbitMQ credentials are not configured.");
+        }
+
         return new ConnectionFactory
         {
             HostName = _configuration["RabbitMQ:Host"] ?? "localhost",
             Port = int.Parse(_configuration["RabbitMQ:Port"] ?? "5672"),
-            UserName = _configuration["RabbitMQ:Username"]!,
-            Password = _configuration["RabbitMQ:Password"]!
+            UserName = username,
+            Password = password
         };
     }
 
-    public async Task PublishOrderCreatedAsync(object orderEvent)
+    public Task PublishOrderCreatedAsync(object orderEvent)
     {
-        await PublishAsync("orders", orderEvent);
+        return PublishAsync("orders", orderEvent);
     }
 
-    public async Task PublishOrderStatusAsync(
-        Guid orderId,
-        string status)
+    public Task PublishOrderStatusAsync(Guid orderId, string status)
     {
-        await PublishAsync("order-status", new
+        return PublishAsync("order-status", new
         {
             EventType = "OrderStatusChanged",
             OrderId = orderId.ToString(),
@@ -42,17 +50,12 @@ public class RabbitMqPublisher
         });
     }
 
-    private async Task PublishAsync(
-        string queueName,
-        object message)
+    private async Task PublishAsync(string queueName, object message)
     {
         var factory = CreateFactory();
 
-        await using var connection =
-            await factory.CreateConnectionAsync();
-
-        await using var channel =
-            await connection.CreateChannelAsync();
+        await using var connection = await factory.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
 
         await channel.QueueDeclareAsync(
             queue: queueName,
