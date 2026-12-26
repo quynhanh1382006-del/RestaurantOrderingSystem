@@ -11,6 +11,9 @@ public class Worker : BackgroundService
     private readonly ILogger<Worker> _logger;
     private readonly IConfiguration _configuration;
 
+    private const string EventsExchange = "restaurant.events";
+    private const string ProcessedRoutingKey = "order.processed";
+
     public Worker(
         ILogger<Worker> logger,
         IConfiguration configuration)
@@ -68,6 +71,15 @@ public class Worker : BackgroundService
             arguments: null,
             cancellationToken: stoppingToken);
 
+        // Week 7: Khai báo Topic Exchange.
+        await channel.ExchangeDeclareAsync(
+            exchange: EventsExchange,
+            type: ExchangeType.Topic,
+            durable: true,
+            autoDelete: false,
+            arguments: null,
+            cancellationToken: stoppingToken);
+
         await channel.BasicQosAsync(
             prefetchSize: 0,
             prefetchCount: 1,
@@ -96,27 +108,38 @@ public class Worker : BackgroundService
 
                 if (status == "Preparing")
                 {
+                    // Giữ tương thích với NotificationService tuần 6.
                     await PublishStatusAsync(
                         channel,
                         orderId,
-                        "Preparing",
+                        status,
+                        stoppingToken);
+
+                    // Week 7: Publish event vào Topic Exchange.
+                    await PublishOrderProcessedAsync(
+                        channel,
+                        orderId,
+                        status,
                         stoppingToken);
 
                     _logger.LogInformation(
-                        "Don hang {OrderId} da chuyen sang Preparing.",
-                        orderId);
+                        "Don hang {OrderId} da publish event {RoutingKey}.",
+                        orderId,
+                        ProcessedRoutingKey);
                 }
                 else
                 {
                     _logger.LogInformation(
-                        "Don hang {OrderId} hien co trang thai {Status}; khong cap nhat lai.",
+                        "Don hang {OrderId} hien co trang thai {Status}.",
                         orderId,
                         status);
                 }
 
+                // Chỉ ACK sau khi cập nhật DB và publish thành công.
                 await channel.BasicAckAsync(
                     deliveryTag: eventArgs.DeliveryTag,
-                    multiple: false);
+                    multiple: false,
+                    cancellationToken: stoppingToken);
             }
             catch (Exception ex)
             {
@@ -127,7 +150,8 @@ public class Worker : BackgroundService
                 await channel.BasicNackAsync(
                     deliveryTag: eventArgs.DeliveryTag,
                     multiple: false,
-                    requeue: true);
+                    requeue: true,
+                    cancellationToken: stoppingToken);
             }
         };
 
@@ -193,6 +217,7 @@ public class Worker : BackgroundService
         return result.ToString()!;
     }
 
+    // Week 6: Publish vào queue order-status.
     private static async Task PublishStatusAsync(
         IChannel channel,
         Guid orderId,
@@ -219,6 +244,41 @@ public class Worker : BackgroundService
         await channel.BasicPublishAsync(
             exchange: "",
             routingKey: "order-status",
+            mandatory: true,
+            basicProperties: properties,
+            body: body,
+            cancellationToken: cancellationToken);
+    }
+
+    // Week 7: Publish vào Topic Exchange restaurant.events.
+    private static async Task PublishOrderProcessedAsync(
+        IChannel channel,
+        Guid orderId,
+        string status,
+        CancellationToken cancellationToken)
+    {
+        var message = new
+        {
+            // ID ổn định để subscriber nhận diện event trùng.
+            EventId = orderId,
+            EventType = "OrderProcessed",
+            OrderId = orderId.ToString(),
+            Status = status,
+            OccurredAtUtc = DateTime.UtcNow
+        };
+
+        var body = Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(message));
+
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            ContentType = "application/json"
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: EventsExchange,
+            routingKey: ProcessedRoutingKey,
             mandatory: true,
             basicProperties: properties,
             body: body,
